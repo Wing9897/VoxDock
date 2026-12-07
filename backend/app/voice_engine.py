@@ -76,10 +76,10 @@ _STRICT_HALLUCINATION_PHRASES = {
     "再見",
     "拜拜",
 }
-_MIN_SPEECH_RMS = 0.008
-_MIN_PEAK_SPEECH_RMS = 0.012
+_MIN_SPEECH_RMS = 0.014
+_MIN_PEAK_SPEECH_RMS = 0.022
 _MIN_VOICED_FRAMES = 5  # ~160ms of voiced speech
-_VAD_ONSET_FRAMES = 2  # ~64ms consecutive speech onset to ignore transient mic rubs
+_VAD_ONSET_FRAMES = 3  # ~96ms consecutive speech onset to ignore transient mic rubs/clicks
 _KANA_DETECT_RE = re.compile(r"[\u3040-\u30ff]")
 _HANGUL_DETECT_RE = re.compile(r"[\uac00-\ud7af]")
 _HANZI_DETECT_RE = re.compile(r"[\u4e00-\u9fff]")

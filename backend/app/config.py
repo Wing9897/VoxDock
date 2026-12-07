@@ -94,7 +94,7 @@ class Settings(BaseSettings):
 
     # Turn-Taking & Silero VAD Thresholds
     silence_timeout_sec: float = Field(default=1.25, ge=0.4, le=4.0)
-    vad_threshold: float = Field(default=0.48, ge=0.15, le=0.90)
+    vad_threshold: float = Field(default=0.56, ge=0.15, le=0.90)
     barge_in_threshold: float = Field(default=0.65, ge=0.30, le=0.95)
 
     # Modular Stage 1: STT (faster-whisper)
