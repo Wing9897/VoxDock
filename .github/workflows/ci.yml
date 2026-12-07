@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install headless Qt & core deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxkbcommon0 libdbus-1-3
+          python -m pip install --upgrade pip
+          pip install pydantic pydantic-settings python-dotenv httpx openai PySide6
+
+      - name: Compile check backend
+        run: python -m compileall -q backend/app backend/plugins backend/scripts
+
+      - name: Verify prompts, plugins, history & Settings UI
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: backend
+        run: |
+          python - <<'PY'
+          from PySide6.QtWidgets import QApplication
+          from app.plugin_manager import get_plugin_manager
+          from app.prompt_loader import list_prompt_profiles
+          from app.settings_dialog import SettingsDialog
+          from plugins.bilingual_subtitle import _select_translate_prompt
+          from plugins.web_search import _parse_ddg_html
+
+          roles = [p.id for p in list_prompt_profiles()]
+          assert len(roles) >= 6, roles
+          pm = get_plugin_manager()
+          assert len(pm.list_tool_plugins()) >= 3
+          assert _select_translate_prompt("Good morning!") is not None
+          assert _parse_ddg_html('<a class="result__a" href="https://ex.com">Test</a>') == [("Test", "")]
+
+          app = QApplication([])
+          dlg = SettingsDialog()
+          assert dlg._pages.count() == 4
+          print("CI_CHECKS_OK", roles)
+          PY

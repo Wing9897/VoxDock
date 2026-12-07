@@ -1,0 +1,27 @@
+# Environment & secrets
+.env
+.env.local
+backend/.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+backend/.venv/
+backend/venv/
+*.egg-info/
+
+# Models & Runtime logs
+backend/models/*.onnx
+backend/models/*.bin
+backend/models/*.pt
+backend/logs/*.md
+backend/logs/*.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
