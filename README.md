@@ -2,6 +2,13 @@
 
 A local-first, modular floating voice AI assistant and language coach for Windows (PySide6). Runs natively in a single Python process with **CUDA faster-whisper STT**, **Ollama / Cloud LLMs**, **Edge-TTS + Kokoro-82M**, **Gemini Multimodal Live**, **Plugins**, and **MCP**.
 
+<p align="center">
+  <img src="docs/images/overlay.png" alt="VoxDock Floating Overlay" width="420" />
+</p>
+<p align="center">
+  <img src="docs/images/settings.png" alt="VoxDock Settings" width="640" />
+</p>
+
 ---
 
 ## Key Features
