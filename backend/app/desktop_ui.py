@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config import Settings, TutorMode, UILanguage, UITheme, reload_settings
+from app.event_store import EventStore
 from app.key_store import update_env_settings
 from app.plugin_manager import UICard
 from app.prompt_loader import get_prompt_profile, list_prompt_profiles
@@ -87,6 +88,9 @@ UI_STRINGS: dict[UILanguage, dict[str, str]] = {
         "full_chat_menu": "本次通話完整紀錄",
         "full_chat_title": "本次通話完整對話",
         "full_chat_empty": "本次通話暫時未有對話紀錄。",
+        "events_menu": "排程提醒事件",
+        "events_title": "排程與未完成事件",
+        "events_empty": "暫時未有排程或未完成事件。",
         "manual_input_menu": "手動文字輸入 (Ctrl+K)",
         "manual_input_placeholder": "輸入正確字詞或句子，按 Enter 送出...",
         "send_btn": "送出",
@@ -113,6 +117,9 @@ UI_STRINGS: dict[UILanguage, dict[str, str]] = {
         "full_chat_menu": "Current session transcript",
         "full_chat_title": "Current Session Transcript",
         "full_chat_empty": "No messages in the current session yet.",
+        "events_menu": "Scheduled reminders",
+        "events_title": "Scheduled & Unfinished Events",
+        "events_empty": "No scheduled or unfinished events.",
         "manual_input_menu": "Manual text input (Ctrl+K)",
         "manual_input_placeholder": "Type exact word or sentence, press Enter...",
         "send_btn": "Send",
@@ -206,6 +213,105 @@ class SessionTranscriptDialog(QDialog):
         bar.setValue(bar.maximum())
 
 
+class EventsDialog(QDialog):
+    """Non-blocking popup to inspect, complete, or clear scheduled reminder events."""
+
+    def __init__(self, title: str, empty_text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(False)
+        self.resize(440, 420)
+        self._empty_text = empty_text
+        self.setStyleSheet(
+            "QDialog { background: #090e1a; color: #f8fafc; font-family: 'Segoe UI', 'Microsoft JhengHei UI'; }"
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        top = QHBoxLayout()
+        refresh_btn = QPushButton("重新整理")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.setStyleSheet(
+            "background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 8px; padding: 4px 10px; font-size: 11px;"
+        )
+        refresh_btn.clicked.connect(self.refresh)
+        top.addStretch()
+        top.addWidget(refresh_btn)
+        root.addLayout(top)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        self._box = QWidget()
+        self._box.setStyleSheet("background: transparent;")
+        self._lay = QVBoxLayout(self._box)
+        self._lay.setSpacing(8)
+        scroll.setWidget(self._box)
+        root.addWidget(scroll, 1)
+        self.refresh()
+
+    def refresh(self) -> None:
+        while self._lay.count():
+            item = self._lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        store = EventStore(reload_settings().resolved_mistakes_dir)
+        events = store.list_events("all")
+        if not events:
+            empty = QLabel(self._empty_text)
+            empty.setStyleSheet("color: #94a3b8; padding: 16px;")
+            self._lay.addWidget(empty)
+        else:
+            status_map = {
+                "pending": ("待觸發", "#fbbf24"),
+                "reminding": ("追問中", "#38bdf8"),
+                "unacknowledged": ("未回應", "#f87171"),
+                "completed": ("已完成", "#34d399"),
+            }
+            for ev in events:
+                label_txt, accent = status_map.get(ev.status, (ev.status, "#94a3b8"))
+                card = QWidget()
+                card.setStyleSheet(
+                    f"background: rgba(15,23,42,0.88); border: 1px solid rgba(148,163,184,0.20); "
+                    f"border-left: 3px solid {accent}; border-radius: 9px; padding: 6px;"
+                )
+                c_lay = QHBoxLayout(card)
+                c_lay.setSpacing(8)
+
+                info = QLabel(
+                    f"<b>{ev.title}</b><br>"
+                    f"<span style='color:#94a3b8; font-size:11px;'>[{label_txt}] {ev.trigger_at.replace('T', ' ')} · 提醒 {ev.attempts}/{ev.max_retries} 次</span>"
+                )
+                info.setWordWrap(True)
+                info.setStyleSheet("border: none; color: #f8fafc; font-size: 12px;")
+                c_lay.addWidget(info, 1)
+
+                if ev.status != "completed":
+                    done_btn = QPushButton("完成")
+                    done_btn.setCursor(Qt.PointingHandCursor)
+                    done_btn.setFixedHeight(24)
+                    done_btn.setStyleSheet(
+                        "background: rgba(16,185,129,0.22); color: #6ee7b7; border: 1px solid rgba(52,211,153,0.4); border-radius: 6px; padding: 2px 8px; font-size: 11px;"
+                    )
+                    done_btn.clicked.connect(lambda _=False, eid=ev.id, st=store: (st.complete_event(eid), self.refresh()))
+                    c_lay.addWidget(done_btn)
+
+                del_btn = QPushButton("刪除")
+                del_btn.setCursor(Qt.PointingHandCursor)
+                del_btn.setFixedHeight(24)
+                del_btn.setStyleSheet(
+                    "background: rgba(239,68,68,0.18); color: #fecaca; border: 1px solid rgba(248,113,113,0.35); border-radius: 6px; padding: 2px 8px; font-size: 11px;"
+                )
+                del_btn.clicked.connect(lambda _=False, eid=ev.id, st=store: (st.delete_event(eid), self.refresh()))
+                c_lay.addWidget(del_btn)
+
+                self._lay.addWidget(card)
+        self._lay.addStretch()
+
+
 class FloatingTutorWindow(QWidget):
     """Compact Samsung-style bottom-right floating voice assistant overlay."""
 
@@ -227,6 +333,7 @@ class FloatingTutorWindow(QWidget):
         self._custom_status_note = ""
         self._settings_dlg: SettingsDialog | None = None
         self._session_dlg: SessionTranscriptDialog | None = None
+        self._events_dlg: EventsDialog | None = None
         self._active_role_id: str = settings.active_persona_plugin
         self._role_ui_sessions: dict[str, list[dict[str, str]]] = {}
         self._session_messages: list[dict[str, str]] = []
@@ -590,6 +697,10 @@ class FloatingTutorWindow(QWidget):
         hist_act.triggered.connect(self._open_session_transcript)
         menu.addAction(hist_act)
 
+        ev_act = QAction(f"⏰ {self._tr('events_menu')}", menu)
+        ev_act.triggered.connect(self._open_events_dialog)
+        menu.addAction(ev_act)
+
         clear_act = QAction(f"↺ {self._tr('clear_tip')}", menu)
         clear_act.triggered.connect(self._clear_current_chat)
         menu.addAction(clear_act)
@@ -721,6 +832,21 @@ class FloatingTutorWindow(QWidget):
         )
         dlg.refresh(self._session_messages)
         self._session_dlg = dlg
+        dlg.show()
+
+    def _open_events_dialog(self) -> None:
+        if self._events_dlg is not None and self._events_dlg.isVisible():
+            self._events_dlg.refresh()
+            self._events_dlg.raise_()
+            self._events_dlg.activateWindow()
+            return
+
+        dlg = EventsDialog(
+            self._tr("events_title"),
+            self._tr("events_empty"),
+            self,
+        )
+        self._events_dlg = dlg
         dlg.show()
 
     def _update_window_size(self) -> None:
@@ -889,15 +1015,16 @@ class FloatingTutorWindow(QWidget):
             card_w = self._plugin_cards.get(payload.card_id)
             if card_w is None:
                 card_w = QWidget()
+                card_w.setObjectName("PluginCard")
                 c_lay = QVBoxLayout(card_w)
-                c_lay.setContentsMargins(8, 5, 8, 5)
+                c_lay.setContentsMargins(9, 6, 9, 6)
                 c_lay.setSpacing(2)
                 title_lbl = QLabel()
-                title_lbl.setStyleSheet("color: #cbd5e1; font-size: 10px; font-weight: 700;")
+                title_lbl.setStyleSheet("color: #cbd5e1; font-size: 10px; font-weight: 700; border: none; background: transparent;")
                 body_lbl = QLabel()
                 body_lbl.setWordWrap(True)
                 body_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                body_lbl.setStyleSheet("color: #e2e8f0; font-size: 11px;")
+                body_lbl.setStyleSheet("color: #e2e8f0; font-size: 11px; border: none; background: transparent;")
                 c_lay.addWidget(title_lbl)
                 c_lay.addWidget(body_lbl)
                 card_w._title_lbl = title_lbl  # type: ignore[attr-defined]
@@ -907,8 +1034,8 @@ class FloatingTutorWindow(QWidget):
 
             accent = payload.accent or "#6366f1"
             card_w.setStyleSheet(
-                f"background: rgba(15, 23, 42, 0.58); border: 1px solid rgba(148, 163, 184, 0.22); "
-                f"border-left: 3px solid {accent}; border-radius: 8px;"
+                f"QWidget#PluginCard {{ background: rgba(15, 23, 42, 0.62); border: 1px solid rgba(148, 163, 184, 0.22); "
+                f"border-left: 3px solid {accent}; border-radius: 8px; }}"
             )
             card_w._title_lbl.setText(payload.title)  # type: ignore[attr-defined]
             card_w._title_lbl.setVisible(bool(payload.title.strip()))  # type: ignore[attr-defined]

@@ -11,10 +11,34 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 TutorMode = Literal["modular", "gemini_live"]
+STTProvider = Literal["local", "groq", "openai", "custom"]
 LLMProvider = Literal["ollama", "gemini", "openai", "deepseek", "custom"]
 TTSPriority = Literal["cloud_first", "local_first"]
 UITheme = Literal["auto", "christmas", "midnight", "aurora", "sakura"]
 UILanguage = Literal["zh-HK", "en"]
+
+STT_PROVIDER_PRESETS: dict[STTProvider, dict[str, str]] = {
+    "local": {
+        "label": "本地 Whisper (CUDA / CPU · 免費離線)",
+        "base_url": "",
+        "default_model": "large-v3-turbo",
+    },
+    "groq": {
+        "label": "Groq Whisper (雲端極速 · 免費額度高)",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "whisper-large-v3-turbo",
+    },
+    "openai": {
+        "label": "OpenAI Transcribe (雲端高精度 gpt-4o-transcribe)",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o-transcribe",
+    },
+    "custom": {
+        "label": "自訂 OpenAI 相容 STT API",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "whisper-large-v3",
+    },
+}
 
 LLM_PROVIDER_PRESETS: dict[LLMProvider, dict[str, str]] = {
     "ollama": {
@@ -68,7 +92,7 @@ class Settings(BaseSettings):
     # Step 1: Mode & 3-Layer Extensions (`prompts/` + `plugins/` + `mcp/`)
     default_tutor_mode: TutorMode = Field(default="modular")
     active_persona_plugin: str = Field(default="english_tutor")
-    enabled_tool_plugins: str = Field(default="bilingual_subtitle,desktop_tools,web_search")
+    enabled_tool_plugins: str = Field(default="bilingual_subtitle,desktop_tools,web_search,event_scheduler")
     enabled_mcp_servers: str = Field(default="")
 
     @field_validator("active_persona_plugin", mode="before")
@@ -97,12 +121,16 @@ class Settings(BaseSettings):
     vad_threshold: float = Field(default=0.56, ge=0.15, le=0.90)
     barge_in_threshold: float = Field(default=0.65, ge=0.30, le=0.95)
 
-    # Modular Stage 1: STT (faster-whisper)
+    # Modular Stage 1: STT (Local faster-whisper or Cloud OpenAI/Groq)
+    stt_provider: STTProvider = Field(default="local")
     stt_device: str = Field(default="cuda")  # cuda | cpu
     stt_model: str = Field(default="large-v3-turbo")
-    stt_compute_type: str = Field(default="int8")
+    stt_compute_type: str = Field(default="int8")  # int8 | float16
     stt_language: str = Field(default="")  # empty = auto-detect EN + ZH
     stt_cpu_threads: int = Field(default=4)
+    stt_cloud_base_url: str = Field(default="https://api.groq.com/openai/v1")
+    stt_cloud_api_key: str = Field(default="")
+    stt_cloud_model: str = Field(default="whisper-large-v3-turbo")
 
     # Modular Stage 2: Dynamic LLM (Ollama / Gemini / OpenAI / DeepSeek / Custom)
     llm_provider: LLMProvider = Field(default="ollama")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,8 @@ class PluginContext:
     settings: Settings
     mode_label: str
     on_ui_card: Callable[[UICard | str | None], None] | None = None
+    supports_tools: bool = True
+    extra_turn_notes: list[str] = field(default_factory=list)
 
     def push_ui_card(
         self,

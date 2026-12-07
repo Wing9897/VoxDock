@@ -9,7 +9,7 @@ from typing import Literal
 
 from app.config import PROJECT_ROOT, Settings, reload_settings
 
-ManagedKeyName = Literal["HYBRID_LLM_API_KEY", "GOOGLE_API_KEY"]
+ManagedKeyName = Literal["HYBRID_LLM_API_KEY", "GOOGLE_API_KEY", "STT_CLOUD_API_KEY"]
 
 _ENV_PATH = PROJECT_ROOT / ".env"
 _ENV_EXAMPLE_PATH = PROJECT_ROOT / ".env.example"
@@ -38,12 +38,26 @@ def resolve_cloud_llm_api_key(settings: Settings) -> str:
     return ""
 
 
+def resolve_cloud_stt_api_key(settings: Settings) -> str:
+    """Resolve active cloud STT API key (allowing HYBRID_LLM_API_KEY reuse for OpenAI)."""
+    if is_key_configured(settings.stt_cloud_api_key):
+        return settings.stt_cloud_api_key.strip()
+    if (
+        settings.stt_provider == "openai"
+        and settings.llm_provider == "openai"
+        and is_key_configured(settings.hybrid_llm_api_key)
+    ):
+        return settings.hybrid_llm_api_key.strip()
+    return ""
+
+
 def get_keys_status() -> dict[ManagedKeyName, dict[str, bool]]:
     """Return ONLY boolean configured status — never return key values or previews."""
     settings = reload_settings()
     return {
         "HYBRID_LLM_API_KEY": {"configured": is_key_configured(settings.hybrid_llm_api_key)},
         "GOOGLE_API_KEY": {"configured": is_key_configured(settings.google_api_key)},
+        "STT_CLOUD_API_KEY": {"configured": is_key_configured(settings.stt_cloud_api_key)},
     }
 
 

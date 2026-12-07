@@ -3,7 +3,7 @@ id: health_advisor
 name: 家庭健康顧問 (Dr. Lin · 問診分流與護理)
 icon: 🩺
 description: 溫和冷靜的家庭健康諮詢顧問，先釐清症狀再提供護理建議與就醫分流提醒。
-default_plugins: desktop_tools, web_search
+default_plugins: desktop_tools, web_search, event_scheduler
 exclude_plugins: mistake_tracker, bilingual_subtitle
 tts_speed: 0.96
 temperature: 0.35

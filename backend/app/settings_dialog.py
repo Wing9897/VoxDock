@@ -28,7 +28,9 @@ from PySide6.QtWidgets import (
 
 from app.config import (
     LLM_PROVIDER_PRESETS,
+    STT_PROVIDER_PRESETS,
     LLMProvider,
+    STTProvider,
     TTSPriority,
     TutorMode,
     UITheme,
@@ -406,6 +408,14 @@ class SettingsDialog(QDialog):
         aud_form.setSpacing(8)
         aud_form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
+        self._stt_provider_combo = QComboBox()
+        for sp_id, sp_meta in STT_PROVIDER_PRESETS.items():
+            self._stt_provider_combo.addItem(sp_meta["label"], sp_id)
+        sp_idx = self._stt_provider_combo.findData(self._settings.stt_provider)
+        if sp_idx >= 0:
+            self._stt_provider_combo.setCurrentIndex(sp_idx)
+        self._stt_provider_combo.currentIndexChanged.connect(self._on_stt_provider_changed)
+
         self._stt_model_combo = QComboBox()
         for m in ("tiny", "base", "small", "medium", "large-v3-turbo"):
             self._stt_model_combo.addItem(m)
@@ -418,10 +428,46 @@ class SettingsDialog(QDialog):
         self._stt_device_combo.setCurrentText(self._settings.stt_device)
         self._stt_device_combo.currentTextChanged.connect(self._sync_summary)
 
-        stt_row = QHBoxLayout()
+        self._stt_compute_combo = QComboBox()
+        self._stt_compute_combo.addItem("int8 (省顯存)", "int8")
+        self._stt_compute_combo.addItem("float16 (高精度)", "float16")
+        c_idx = self._stt_compute_combo.findData(self._settings.stt_compute_type)
+        if c_idx >= 0:
+            self._stt_compute_combo.setCurrentIndex(c_idx)
+        self._stt_compute_combo.currentIndexChanged.connect(self._sync_summary)
+
+        self._stt_local_wrap = QWidget()
+        stt_row = QHBoxLayout(self._stt_local_wrap)
+        stt_row.setContentsMargins(0, 0, 0, 0)
         stt_row.setSpacing(6)
         stt_row.addWidget(self._stt_model_combo, 2)
         stt_row.addWidget(self._stt_device_combo, 1)
+        stt_row.addWidget(self._stt_compute_combo, 1)
+
+        self._stt_cloud_model_combo = QComboBox()
+        self._stt_cloud_model_combo.setEditable(True)
+        for cm in ("whisper-large-v3-turbo", "whisper-large-v3", "gpt-4o-transcribe", "whisper-1"):
+            self._stt_cloud_model_combo.addItem(cm)
+        self._stt_cloud_model_combo.setCurrentText(self._settings.stt_cloud_model)
+        self._stt_cloud_model_combo.currentTextChanged.connect(self._sync_summary)
+
+        self._stt_cloud_url_edit = QLineEdit(self._settings.stt_cloud_base_url)
+
+        self._stt_cloud_wrap = QWidget()
+        stt_cloud_lay = QVBoxLayout(self._stt_cloud_wrap)
+        stt_cloud_lay.setContentsMargins(0, 0, 0, 0)
+        stt_cloud_lay.setSpacing(6)
+        stt_cloud_top = QHBoxLayout()
+        stt_cloud_top.setSpacing(6)
+        stt_cloud_top.addWidget(self._stt_cloud_model_combo, 1)
+        stt_cloud_top.addWidget(self._stt_cloud_url_edit, 1)
+        stt_cloud_lay.addLayout(stt_cloud_top)
+        stt_cloud_lay.addWidget(
+            self._build_single_key_widget(
+                "STT_CLOUD_API_KEY",
+                "雲端 STT API Key (Groq / OpenAI；若已設 OpenAI LLM Key 可留空共用)",
+            )
+        )
 
         self._tts_cloud_chk = QCheckBox("雲端 Edge-TTS (廣東話 / 中英混讀)")
         self._tts_cloud_chk.setChecked(self._settings.tts_cloud_enabled)
@@ -452,7 +498,9 @@ class SettingsDialog(QDialog):
         self._speed_spin.setSuffix(" x")
         self._speed_spin.setValue(self._settings.kokoro_speed)
 
-        aud_form.addRow("Whisper STT:", stt_row)
+        aud_form.addRow("STT 來源:", self._stt_provider_combo)
+        aud_form.addRow("本地 Whisper:", self._stt_local_wrap)
+        aud_form.addRow("雲端 STT:", self._stt_cloud_wrap)
         aud_form.addRow(self._tts_cloud_chk)
         aud_form.addRow("Edge 聲線:", self._edge_voice_combo)
         aud_form.addRow(self._tts_local_chk)
@@ -490,6 +538,7 @@ class SettingsDialog(QDialog):
         )
         lay.addWidget(self._gemini_card)
 
+        self._on_stt_provider_changed(initial=True)
         self._on_tts_controls_changed()
         self._sync_engine_visibility()
         lay.addStretch()
@@ -758,6 +807,17 @@ class SettingsDialog(QDialog):
         self._populate_llm_fields(initial=False)
         self._sync_summary()
 
+    def _on_stt_provider_changed(self, _idx: int = 0, *, initial: bool = False) -> None:
+        sp: STTProvider = self._stt_provider_combo.currentData()
+        is_local = sp == "local"
+        self._stt_local_wrap.setVisible(is_local)
+        self._stt_cloud_wrap.setVisible(not is_local)
+        if not initial and not is_local:
+            preset = STT_PROVIDER_PRESETS[sp]
+            self._stt_cloud_model_combo.setCurrentText(preset["default_model"])
+            self._stt_cloud_url_edit.setText(preset["base_url"])
+        self._sync_summary()
+
     def _on_tts_controls_changed(self) -> None:
         cloud_on = self._tts_cloud_chk.isChecked()
         local_on = self._tts_local_chk.isChecked()
@@ -784,7 +844,11 @@ class SettingsDialog(QDialog):
         provider: LLMProvider = self._llm_provider_combo.currentData()
         llm_title = PROVIDER_SHORT_LABELS.get(provider, "LLM")
         llm_model = self._llm_model_combo.currentText().strip() or "model"
-        stt_model = self._stt_model_combo.currentText()
+        stt_prov: STTProvider = self._stt_provider_combo.currentData()
+        if stt_prov == "local":
+            stt_label = f"Whisper {self._stt_model_combo.currentText()} ({self._stt_compute_combo.currentData()})"
+        else:
+            stt_label = f"{stt_prov.upper()} {self._stt_cloud_model_combo.currentText().strip()}"
         cloud_on = self._tts_cloud_chk.isChecked()
         local_on = self._tts_local_chk.isChecked()
         priority: TTSPriority = self._tts_priority_combo.currentData()
@@ -796,7 +860,7 @@ class SettingsDialog(QDialog):
             tts = "Kokoro"
         else:
             tts = "僅字幕"
-        self._pipeline_pill.setText(f"● 組合管線：Whisper {stt_model} → {llm_title} ({llm_model}) → {tts}")
+        self._pipeline_pill.setText(f"● 組合管線：{stt_label} → {llm_title} ({llm_model}) → {tts}")
 
     def _build_single_key_widget(self, key_name: ManagedKeyName, title: str) -> QWidget:
         box = QWidget()
@@ -890,8 +954,12 @@ class SettingsDialog(QDialog):
             "ENABLED_TOOL_PLUGINS": enabled_tools_csv,
             "ENABLED_MCP_SERVERS": enabled_mcp_csv,
             "LLM_PROVIDER": provider,
+            "STT_PROVIDER": str(self._stt_provider_combo.currentData()),
             "STT_MODEL": self._stt_model_combo.currentText().strip(),
             "STT_DEVICE": self._stt_device_combo.currentText().strip(),
+            "STT_COMPUTE_TYPE": str(self._stt_compute_combo.currentData()),
+            "STT_CLOUD_MODEL": self._stt_cloud_model_combo.currentText().strip(),
+            "STT_CLOUD_BASE_URL": self._stt_cloud_url_edit.text().strip(),
             "TTS_CLOUD_ENABLED": "true" if self._tts_cloud_chk.isChecked() else "false",
             "TTS_LOCAL_ENABLED": "true" if self._tts_local_chk.isChecked() else "false",
             "TTS_PRIORITY": str(self._tts_priority_combo.currentData()),
@@ -929,8 +997,12 @@ class SettingsDialog(QDialog):
                 "ollama_base_url",
                 "hybrid_llm_model",
                 "hybrid_llm_base_url",
+                "stt_provider",
                 "stt_model",
                 "stt_device",
+                "stt_compute_type",
+                "stt_cloud_model",
+                "stt_cloud_base_url",
                 "tts_cloud_enabled",
                 "tts_local_enabled",
                 "tts_priority",

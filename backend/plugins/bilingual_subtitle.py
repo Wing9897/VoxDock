@@ -56,11 +56,6 @@ def _select_translate_prompt(text: str) -> str | None:
     return None
 
 
-def _needs_chinese_subtitle(text: str) -> bool:
-    """Translate when the AI reply contains English, Japanese (kana), or Korean (Hangul)."""
-    return _select_translate_prompt(text) is not None
-
-
 def _strip_think_tags(text: str) -> str:
     """Remove completed or in-progress <think> blocks from streamed model output."""
     cleaned = _THINK_RE.sub("", text)

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import sys
 import threading
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -96,3 +98,43 @@ def get_or_load_whisper(
 
         _WHISPER_CACHE[key] = model
         return model
+
+
+def float32_to_wav_bytes(audio_16k: np.ndarray, sample_rate: int = 16000) -> bytes:
+    """Encode 16kHz float32 mono PCM into in-memory WAV bytes (zero disk I/O)."""
+    pcm_i16 = (np.clip(audio_16k, -1.0, 1.0) * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_i16.tobytes())
+    return buf.getvalue()
+
+
+async def transcribe_cloud_audio(
+    audio_16k: np.ndarray,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    language: str | None = None,
+    prompt: str | None = None,
+) -> str:
+    """Transcribe 16kHz audio via OpenAI-compatible `/audio/transcriptions` (Groq / OpenAI)."""
+    if audio_16k.size < 1600:
+        return ""
+    from openai import AsyncOpenAI
+
+    wav_bytes = float32_to_wav_bytes(audio_16k)
+    client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=15.0)
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "file": ("speech.wav", wav_bytes, "audio/wav"),
+    }
+    if language:
+        kwargs["language"] = language
+    if prompt:
+        kwargs["prompt"] = prompt[:450]
+    resp = await client.audio.transcriptions.create(**kwargs)
+    return str(getattr(resp, "text", "") or "").strip()

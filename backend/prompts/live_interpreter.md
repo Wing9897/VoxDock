@@ -4,7 +4,7 @@ name: 即時口譯員 (中 ⇄ 英 / 日 / 韓)
 icon: ⚡
 description: 零閒聊雙向即時口譯：廣東話／國語直譯自然英文（可指定日／韓文），外語直譯地道廣東話。
 default_plugins: bilingual_subtitle
-exclude_plugins: mistake_tracker, desktop_tools, web_search
+exclude_plugins: mistake_tracker, desktop_tools, web_search, event_scheduler
 tts_speed: 1.02
 temperature: 0.25
 greeting: Say briefly in Cantonese that you are ready for live interpretation between Chinese and English, Japanese, or Korean.

@@ -18,12 +18,13 @@ from openai import AsyncOpenAI, BadRequestError
 from PySide6.QtCore import QObject, Signal
 
 from app.config import Settings, TutorMode, reload_settings
+from app.event_store import EventStore
 from app.history_store import HistoryStore
-from app.key_store import is_key_configured, resolve_cloud_llm_api_key
+from app.key_store import is_key_configured, resolve_cloud_llm_api_key, resolve_cloud_stt_api_key
 from app.mcp_client import MCPHub
 from app.plugin_manager import PluginContext, get_plugin_manager
 from app.prompt_loader import get_prompt_profile
-from app.stt_whisper import get_or_load_whisper
+from app.stt_whisper import get_or_load_whisper, transcribe_cloud_audio
 from app.tts_edge import synthesize_edge_tts_24k
 from app.tts_kokoro import get_or_load_kokoro, split_bilingual_segments
 from app.vad import SileroVAD
@@ -364,8 +365,11 @@ class VoiceEngine(QObject):
         finally:
             loop.close()
             if not self._running:
-                self.status_note.emit("")
-                self.state_changed.emit("idle")
+                try:
+                    self.status_note.emit("")
+                    self.state_changed.emit("idle")
+                except RuntimeError:
+                    pass
 
     def clear_conversation(self) -> None:
         """Reset in-memory LLM history (or reconnect Gemini Live) without hanging up."""
@@ -493,27 +497,32 @@ class VoiceEngine(QObject):
         if stop_flag.is_set():
             return None
 
-        # 2. Load faster-whisper (prefer CUDA on RTX 3060 Ti, auto-fallback to CPU)
-        self.status_note.emit(f"Loading Whisper ({settings.stt_model}, {settings.stt_device})...")
-        try:
-            whisper = await asyncio.to_thread(
-                get_or_load_whisper,
-                settings.stt_model,
-                settings.stt_device,
-                settings.stt_compute_type,
-                settings.stt_cpu_threads,
+        # 2. Load faster-whisper when local STT is active (or cloud STT key is missing)
+        whisper: Any = None
+        use_cloud_stt = settings.stt_provider != "local" and bool(resolve_cloud_stt_api_key(settings))
+        if not use_cloud_stt:
+            self.status_note.emit(
+                f"Loading Whisper ({settings.stt_model}, {settings.stt_device}/{settings.stt_compute_type})..."
             )
-        except Exception as exc:
-            logger.warning("Whisper %s failed (%s), falling back to CPU int8", settings.stt_device, exc)
-            whisper = await asyncio.to_thread(
-                get_or_load_whisper,
-                settings.stt_model,
-                "cpu",
-                "int8",
-                settings.stt_cpu_threads,
-            )
-        if stop_flag.is_set():
-            return None
+            try:
+                whisper = await asyncio.to_thread(
+                    get_or_load_whisper,
+                    settings.stt_model,
+                    settings.stt_device,
+                    settings.stt_compute_type,
+                    settings.stt_cpu_threads,
+                )
+            except Exception as exc:
+                logger.warning("Whisper %s failed (%s), falling back to CPU int8", settings.stt_device, exc)
+                whisper = await asyncio.to_thread(
+                    get_or_load_whisper,
+                    settings.stt_model,
+                    "cpu",
+                    "int8",
+                    settings.stt_cpu_threads,
+                )
+            if stop_flag.is_set():
+                return None
 
         # 3. Preload Kokoro-82M only if local TTS is primary (or cloud TTS is disabled)
         kokoro: Any = None
@@ -607,6 +616,39 @@ class VoiceEngine(QObject):
             return base
         return f"{base} Context: {', '.join(words)}."
 
+    @staticmethod
+    def _filter_stt_hallucinations(
+        text: str,
+        *,
+        max_no_speech: float = 0.0,
+        min_logprob: float = 0.0,
+        voiced_frames: int | None = None,
+    ) -> str:
+        cleaned = text.strip()
+        if not cleaned:
+            return ""
+
+        lowered = cleaned.lower()
+        if any(phrase in lowered for phrase in _ALWAYS_HALLUCINATION_SUBSTRINGS):
+            logger.info("Filtered Whisper subtitle hallucination: %r", cleaned)
+            return ""
+
+        normalized = _HALLUCINATION_NORM_RE.sub("", lowered)
+        if not normalized:
+            return ""
+        if normalized in _STRICT_HALLUCINATION_PHRASES:
+            weak_voice = voiced_frames is not None and voiced_frames < 8
+            if max_no_speech >= 0.35 or min_logprob <= -0.65 or weak_voice:
+                logger.info(
+                    "Filtered noise hallucination %r (no_speech=%.2f, logprob=%.2f, voiced_frames=%s)",
+                    cleaned,
+                    max_no_speech,
+                    min_logprob,
+                    voiced_frames,
+                )
+                return ""
+        return cleaned
+
     def _transcribe_sync(
         self,
         whisper: Any,
@@ -656,30 +698,12 @@ class VoiceEngine(QObject):
             max_no_speech = max(max_no_speech, no_speech)
             min_logprob = min(min_logprob, avg_lp)
 
-        text = " ".join(kept_texts).strip()
-        if not text:
-            return ""
-
-        lowered = text.lower()
-        if any(phrase in lowered for phrase in _ALWAYS_HALLUCINATION_SUBSTRINGS):
-            logger.info("Filtered Whisper subtitle hallucination: %r", text)
-            return ""
-
-        normalized = _HALLUCINATION_NORM_RE.sub("", lowered)
-        if not normalized:
-            return ""
-        if normalized in _STRICT_HALLUCINATION_PHRASES:
-            weak_voice = voiced_frames is not None and voiced_frames < 8
-            if max_no_speech >= 0.35 or min_logprob <= -0.65 or weak_voice:
-                logger.info(
-                    "Filtered noise hallucination %r (no_speech=%.2f, logprob=%.2f, voiced_frames=%s)",
-                    text,
-                    max_no_speech,
-                    min_logprob,
-                    voiced_frames,
-                )
-                return ""
-        return text
+        return self._filter_stt_hallucinations(
+            " ".join(kept_texts),
+            max_no_speech=max_no_speech,
+            min_logprob=min_logprob,
+            voiced_frames=voiced_frames,
+        )
 
     async def _run_pipeline_mode(
         self,
@@ -752,20 +776,25 @@ class VoiceEngine(QObject):
         await mcp_hub.start(settings.enabled_mcp_server_list)
 
         model_key = (llm_base_url.rstrip("/"), llm_model)
+        # Gemma3 models on Ollama do not support native OpenAI tool calling
+        if is_ollama and "gemma3" in llm_model.lower():
+            _NO_TOOLS_MODELS.add(model_key)
+        openai_tools = plugins.get_openai_tools(
+            enabled_tool_ids=enabled_tools,
+            mcp_hub=mcp_hub,
+        )
+        supports_tools = bool(openai_tools) and (model_key not in _NO_TOOLS_MODELS)
         system_prompt = plugins.build_system_prompt(
             prompt_id=prompt_id,
             enabled_tool_ids=enabled_tools,
             mode=mode,
-            include_tool_prompts=model_key not in _NO_TOOLS_MODELS,
-        )
-        openai_tools = plugins.get_openai_tools(
-            enabled_tool_ids=enabled_tools,
-            mcp_hub=mcp_hub,
+            include_tool_prompts=supports_tools,
         )
         plugin_ctx = PluginContext(
             settings=settings,
             mode_label=f"{mode}:{settings.llm_provider}",
             on_ui_card=self.ui_card_updated.emit,
+            supports_tools=supports_tools,
         )
 
         history_store = HistoryStore(settings.resolved_mistakes_dir)
@@ -886,7 +915,11 @@ class VoiceEngine(QObject):
             if last_exc:
                 raise last_exc
 
-        async def run_ai_turn(user_text: str) -> None:
+        async def run_ai_turn(
+            user_text: str,
+            *,
+            proactive_instruction: str | None = None,
+        ) -> None:
             nonlocal history, session_id, system_prompt
             try:
                 if self._clear_requested.is_set():
@@ -898,16 +931,33 @@ class VoiceEngine(QObject):
                 self.ai_subtitle.emit("")
                 self.ui_card_updated.emit(None)
                 self.state_changed.emit("thinking")
-                history.append({"role": "user", "content": user_text})
-                await asyncio.to_thread(history_store.append_message, session_id, "user", user_text)
+                plugin_ctx.extra_turn_notes.clear()
+                plugin_ctx.supports_tools = bool(openai_tools) and (model_key not in _NO_TOOLS_MODELS)
 
-                # Sliding context window to prevent KV-cache OOM on RTX 3060 Ti
-                max_items = max(8, settings.max_history_turns * 2)
-                if len(history) > max_items + 1:
-                    history = [history[0]] + history[-max_items:]
-                self._role_sessions[prompt_id] = (session_id, [dict(m) for m in history[1:]])
+                if proactive_instruction:
+                    req_messages = list(history) + [{"role": "user", "content": proactive_instruction}]
+                else:
+                    if user_text and enabled_tools:
+                        for notice in await plugins.emit_user_message(
+                            user_text=user_text,
+                            enabled_tool_ids=enabled_tools,
+                            ctx=plugin_ctx,
+                        ):
+                            self.tool_executed.emit(notice)
+                    history.append({"role": "user", "content": user_text})
+                    await asyncio.to_thread(history_store.append_message, session_id, "user", user_text)
 
-                req_messages = list(history)
+                    # Sliding context window to prevent KV-cache OOM on RTX 3060 Ti
+                    max_items = max(8, settings.max_history_turns * 2)
+                    if len(history) > max_items + 1:
+                        history = [history[0]] + history[-max_items:]
+                    self._role_sessions[prompt_id] = (session_id, [dict(m) for m in history[1:]])
+
+                    req_messages = list(history)
+                    if plugin_ctx.extra_turn_notes:
+                        req_messages.append(
+                            {"role": "system", "content": "\n".join(plugin_ctx.extra_turn_notes)}
+                        )
 
                 tts_queue: asyncio.Queue[str | None] = asyncio.Queue()
                 # Sentence-level parallel streaming translation for cloud LLMs;
@@ -1010,14 +1060,6 @@ class VoiceEngine(QObject):
                             await translate_queue.put(tail)
                     return step_reply, collected_tools
 
-                if user_text and enabled_tools:
-                    for notice in await plugins.emit_user_message(
-                        user_text=user_text,
-                        enabled_tool_ids=enabled_tools,
-                        ctx=plugin_ctx,
-                    ):
-                        self.tool_executed.emit(notice)
-
                 tts_task = asyncio.create_task(tts_worker())
                 subtitle_task: asyncio.Task[Any] | None = (
                     asyncio.create_task(translate_worker()) if translate_queue is not None else None
@@ -1027,7 +1069,6 @@ class VoiceEngine(QObject):
                 # Universal Multi-Step Agent Loop (supports chained Plugin / MCP tool calls)
                 max_agent_steps = 4
                 loop_messages: list[dict[str, Any]] = list(req_messages)
-                model_key = (llm_base_url.rstrip("/"), llm_model)
 
                 for step_idx in range(max_agent_steps):
                     step_kwargs: dict[str, Any] = {
@@ -1192,8 +1233,46 @@ class VoiceEngine(QObject):
         partial_task: asyncio.Task[None] | None = None
         last_partial_text = ""
 
+        stt_cloud_key = "" if settings.stt_provider == "local" else resolve_cloud_stt_api_key(settings)
+        use_cloud_stt = settings.stt_provider != "local" and bool(stt_cloud_key)
+
+        async def _transcribe_final(audio_16k: np.ndarray, stt_prompt: str, voiced_count: int) -> str:
+            nonlocal whisper
+            if use_cloud_stt:
+                try:
+                    raw_text = await transcribe_cloud_audio(
+                        audio_16k,
+                        base_url=settings.stt_cloud_base_url,
+                        api_key=stt_cloud_key,
+                        model=settings.stt_cloud_model,
+                        language=stt_lang,
+                        prompt=stt_prompt,
+                    )
+                    return self._filter_stt_hallucinations(raw_text, voiced_frames=voiced_count)
+                except Exception as exc:
+                    logger.warning("Cloud STT (%s) failed (%s), falling back to local Whisper", settings.stt_provider, exc)
+            if whisper is None:
+                whisper = await asyncio.to_thread(
+                    get_or_load_whisper,
+                    settings.stt_model,
+                    settings.stt_device,
+                    settings.stt_compute_type,
+                    settings.stt_cpu_threads,
+                )
+            return await asyncio.to_thread(
+                self._transcribe_sync,
+                whisper,
+                audio_16k,
+                stt_lang,
+                beam_size=3,
+                voiced_frames=voiced_count,
+                initial_prompt=stt_prompt,
+            )
+
         async def emit_partial(audio_snapshot: np.ndarray, voiced_count: int) -> None:
             nonlocal last_partial_text
+            if whisper is None:
+                return
             try:
                 stt_prompt = self._build_stt_prompt(history, role_stt_prompt)
                 text = await asyncio.to_thread(
@@ -1218,6 +1297,8 @@ class VoiceEngine(QObject):
         barge_in_thresh = settings.barge_in_threshold
         base_silence_frames = max(12, int(round(settings.silence_timeout_sec / 0.032)))
         extra_grace_frames = 14  # +0.45s extra patience when user pauses mid-thought
+        event_store = EventStore(settings.resolved_mistakes_dir)
+        last_event_poll_ts = 0.0
 
         try:
             while not stop_event.is_set() and not stop_flag.is_set():
@@ -1266,6 +1347,36 @@ class VoiceEngine(QObject):
                 if not ai_speaking and not speech_active and self._deferred_reload_requested.is_set():
                     logger.info("Applying deferred settings reload between turns.")
                     break
+
+                # Proactive scheduled event & follow-up reminder check
+                if (
+                    not ai_speaking
+                    and not speech_active
+                    and "event_scheduler" in enabled_tools
+                    and (time.monotonic() - last_event_poll_ts) >= 1.0
+                ):
+                    last_event_poll_ts = time.monotonic()
+                    due_ev = event_store.pop_due_event()
+                    if due_ev is not None:
+                        self.tool_executed.emit(
+                            f"⏰ {due_ev.title[:16]} ({due_ev.attempts}/{due_ev.max_retries})"
+                        )
+                        if due_ev.attempts <= 1:
+                            proactive_msg = (
+                                f"[SYSTEM SCHEDULED EVENT] Reminder due now: '{due_ev.title}' "
+                                f"(Attempt 1/{due_ev.max_retries}). Proactively speak to the user right now "
+                                f"to remind them naturally in 1-2 short sentences."
+                            )
+                        else:
+                            proactive_msg = (
+                                f"[SYSTEM FOLLOW-UP REMINDER] The user has NOT responded yet to your previous "
+                                f"reminder(s) about '{due_ev.title}' (Attempt {due_ev.attempts}/{due_ev.max_retries}). "
+                                f"Gently follow up using different wording and ask if they have completed it yet."
+                            )
+                        active_turn_task = asyncio.create_task(
+                            run_ai_turn("", proactive_instruction=proactive_msg)
+                        )
+                        continue
 
                 # Emit real FFT spectrum: speaker audio when AI speaks, mic audio when listening
                 if player.is_playing:
@@ -1369,15 +1480,7 @@ class VoiceEngine(QObject):
                         self.ai_subtitle.emit("")
                         self.state_changed.emit("thinking")
                         stt_prompt = self._build_stt_prompt(history, role_stt_prompt)
-                        final_text = await asyncio.to_thread(
-                            self._transcribe_sync,
-                            whisper,
-                            full_audio,
-                            stt_lang,
-                            beam_size=3,
-                            voiced_frames=utterance_voiced,
-                            initial_prompt=stt_prompt,
-                        )
+                        final_text = await _transcribe_final(full_audio, stt_prompt, utterance_voiced)
                         if final_text:
                             self.user_transcript.emit(final_text, True)
                             active_turn_task = asyncio.create_task(run_ai_turn(final_text))
