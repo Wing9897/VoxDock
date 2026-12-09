@@ -8,6 +8,7 @@ tts_voice: ja-JP-NanamiNeural
 tts_speed: 0.92
 temperature: 0.65
 stt_prompt: 自然な日本語と広東語（廣東話）・中国語 の会話。
+wake_names: Yuki,ユキ,由紀
 greeting: Greet the user warmly in 1 short Japanese sentence plus 1 short Cantonese sentence inviting them to speak in Japanese or Cantonese anytime.
 ---
 

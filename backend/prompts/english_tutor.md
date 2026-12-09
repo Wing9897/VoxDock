@@ -6,6 +6,7 @@ description: 廣東話/國語＋英文口語教練，自然糾正語法並搭配
 default_plugins: bilingual_subtitle, desktop_tools
 tts_speed: 0.95
 temperature: 0.7
+wake_names: Alex,艾力
 greeting: Greet the user warmly in 1 or 2 short, casual English sentences like a friendly coach picking up a call, and ask what they're up to today so they can start speaking right away.
 ---
 

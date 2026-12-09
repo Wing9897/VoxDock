@@ -7,6 +7,7 @@ default_plugins: bilingual_subtitle
 exclude_plugins: mistake_tracker, desktop_tools, web_search, event_scheduler
 tts_speed: 1.02
 temperature: 0.25
+wake_names: 口譯員,翻譯,Interpreter
 greeting: Say briefly in Cantonese that you are ready for live interpretation between Chinese and English, Japanese, or Korean.
 ---
 

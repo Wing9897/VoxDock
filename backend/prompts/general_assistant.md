@@ -7,6 +7,7 @@ default_plugins: desktop_tools, web_search, event_scheduler
 exclude_plugins: mistake_tracker, bilingual_subtitle
 tts_speed: 1.08
 temperature: 0.5
+wake_names: Nova,諾娃,小助手
 greeting: Greet the user briefly in 1 short friendly sentence (in natural Cantonese or English) asking how you can help them today.
 ---
 

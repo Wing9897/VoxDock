@@ -24,6 +24,7 @@ class PromptProfile:
     tts_speed: float | None = None
     temperature: float | None = None
     stt_prompt: str = ""
+    wake_names: tuple[str, ...] = ()
 
 
 def _parse_csv(raw: str) -> tuple[str, ...]:
@@ -69,6 +70,7 @@ def _parse_prompt_file(path: Path) -> PromptProfile:
         tts_speed=_parse_optional_float(meta.get("tts_speed", "")),
         temperature=_parse_optional_float(meta.get("temperature", "")),
         stt_prompt=meta.get("stt_prompt", "").strip(),
+        wake_names=_parse_csv(meta.get("wake_names", "")),
     )
 
 

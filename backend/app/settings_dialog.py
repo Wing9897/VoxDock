@@ -586,6 +586,32 @@ class SettingsDialog(QDialog):
         vad_lay.addLayout(vad_form)
         lay.addWidget(vad_card)
 
+        wake_card, wake_lay = _make_section_card("喚醒詞模式 (叫名才回應)")
+        wake_form = QFormLayout()
+        wake_form.setSpacing(8)
+        wake_form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        self._wake_enabled_chk = QCheckBox("僅在呼叫 AI 名稱時才送出給模型回應")
+        self._wake_enabled_chk.setChecked(self._settings.wake_word_enabled)
+        self._wake_enabled_chk.toggled.connect(self._on_wake_controls_changed)
+
+        self._wake_custom_edit = QLineEdit(self._settings.wake_word_custom)
+        self._wake_custom_edit.setPlaceholderText("留空自動用角色名 (如 Nova, 諾娃 / Alex)")
+
+        self._wake_followup_spin = QDoubleSpinBox()
+        self._wake_followup_spin.setRange(0.0, 60.0)
+        self._wake_followup_spin.setSingleStep(5.0)
+        self._wake_followup_spin.setSuffix(" s")
+        self._wake_followup_spin.setToolTip("喚醒後多少秒內追問免再叫名（設為 0 代表每句必叫名）")
+        self._wake_followup_spin.setValue(self._settings.wake_followup_sec)
+
+        wake_form.addRow(self._wake_enabled_chk)
+        wake_form.addRow("自訂名稱:", self._wake_custom_edit)
+        wake_form.addRow("連續追問窗口:", self._wake_followup_spin)
+        wake_lay.addLayout(wake_form)
+        self._on_wake_controls_changed()
+        lay.addWidget(wake_card)
+
         ui_card, ui_lay = _make_section_card("懸浮視窗外觀與語言")
         ui_form = QFormLayout()
         ui_form.setSpacing(9)
@@ -825,6 +851,11 @@ class SettingsDialog(QDialog):
         self._tts_priority_combo.setEnabled(cloud_on and local_on)
         self._sync_summary()
 
+    def _on_wake_controls_changed(self) -> None:
+        enabled = self._wake_enabled_chk.isChecked()
+        self._wake_custom_edit.setEnabled(enabled)
+        self._wake_followup_spin.setEnabled(enabled)
+
     def _on_appearance_control_changed(self) -> None:
         op = self._opacity_slider.value()
         self._opacity_lbl.setText(f"{op}%")
@@ -972,6 +1003,9 @@ class SettingsDialog(QDialog):
             "SILENCE_TIMEOUT_SEC": f"{self._silence_spin.value():.2f}",
             "VAD_THRESHOLD": f"{self._vad_spin.value():.2f}",
             "BARGE_IN_THRESHOLD": f"{self._barge_spin.value():.2f}",
+            "WAKE_WORD_ENABLED": "true" if self._wake_enabled_chk.isChecked() else "false",
+            "WAKE_WORD_CUSTOM": self._wake_custom_edit.text().strip(),
+            "WAKE_FOLLOWUP_SEC": f"{self._wake_followup_spin.value():.1f}",
             "UI_OPACITY": str(self._opacity_slider.value()),
             "UI_THEME": str(self._theme_combo.currentData()),
             "UI_LANGUAGE": str(self._lang_combo.currentData()),
@@ -1015,6 +1049,9 @@ class SettingsDialog(QDialog):
                 "silence_timeout_sec",
                 "vad_threshold",
                 "barge_in_threshold",
+                "wake_word_enabled",
+                "wake_word_custom",
+                "wake_followup_sec",
             )
         )
         self._settings = updated

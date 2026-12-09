@@ -591,14 +591,23 @@ class VoiceEngine(QObject):
             )
 
     @staticmethod
-    def _build_stt_prompt(history: list[dict[str, Any]], base_prompt: str = "") -> str:
-        """Build a role-aware dynamic Whisper prompt with recent EN/JP/KR vocabulary."""
+    def _build_stt_prompt(
+        history: list[dict[str, Any]],
+        base_prompt: str = "",
+        wake_names: tuple[str, ...] = (),
+    ) -> str:
+        """Build a role-aware dynamic Whisper prompt with recent EN/JP/KR vocabulary and wake names."""
         base = (
             base_prompt.strip()
             or "Natural spoken English with Hong Kong Cantonese (廣東話) or Mandarin Chinese."
         )
         words: list[str] = []
         seen: set[str] = set()
+        for wn in wake_names:
+            cleaned_wn = wn.strip()
+            if cleaned_wn and cleaned_wn.lower() not in seen:
+                seen.add(cleaned_wn.lower())
+                words.append(cleaned_wn)
         for msg in history[-4:]:
             if msg.get("role") == "system":
                 continue
@@ -615,6 +624,35 @@ class VoiceEngine(QObject):
         if not words:
             return base
         return f"{base} Context: {', '.join(words)}."
+
+    @staticmethod
+    def _match_wake_word(text: str, wake_names: tuple[str, ...]) -> tuple[bool, str]:
+        """Return (matched, remainder_text) if user called one of the active AI wake names."""
+        cleaned = text.strip()
+        if not cleaned or not wake_names:
+            return False, cleaned
+
+        for raw_name in wake_names:
+            name = raw_name.strip()
+            if not name:
+                continue
+            escaped = re.escape(name)
+            is_ascii = all(ord(ch) < 128 for ch in name)
+            pat = rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])" if is_ascii else escaped
+            m = re.search(pat, cleaned, flags=re.IGNORECASE)
+            if m:
+                before = cleaned[: m.start()].strip().rstrip(" ，,。.:：!！?？").strip()
+                after = cleaned[m.end() :].strip().lstrip(" ，,。.:：!！?？").strip()
+                # Drop common greeting prefixes immediately preceding the wake name
+                before = re.sub(
+                    r"^(?:hey|hi|hello|yo|ok|okay|喂|唔該|哈囉|你好)\s*$",
+                    "",
+                    before,
+                    flags=re.IGNORECASE,
+                ).strip()
+                remainder = " ".join(part for part in (before, after) if part).strip()
+                return True, remainder
+        return False, cleaned
 
     @staticmethod
     def _filter_stt_hallucinations(
@@ -768,6 +806,17 @@ class VoiceEngine(QObject):
             else 0.7
         )
         role_stt_prompt = role_profile.stt_prompt if role_profile else ""
+        if settings.wake_word_custom.strip():
+            active_wake_names = tuple(
+                p.strip()
+                for p in re.split(r"[,，]", settings.wake_word_custom)
+                if p.strip()
+            )
+        elif role_profile and role_profile.wake_names:
+            active_wake_names = role_profile.wake_names
+        else:
+            active_wake_names = ("Nova",)
+        wake_active_until = 0.0
         enabled_tools = plugins.resolve_enabled_tools(
             prompt_id=prompt_id,
             user_enabled_ids=settings.enabled_tool_plugin_list,
@@ -1213,6 +1262,9 @@ class VoiceEngine(QObject):
                 logger.exception("AI turn error: %s", exc)
                 self.error_occurred.emit(f"LLM/TTS error: {exc}")
             finally:
+                if not proactive_instruction and settings.wake_word_enabled and settings.wake_followup_sec > 0:
+                    nonlocal wake_active_until
+                    wake_active_until = time.monotonic() + settings.wake_followup_sec
                 if not self._muted:
                     self.state_changed.emit("listening")
 
@@ -1274,7 +1326,7 @@ class VoiceEngine(QObject):
             if whisper is None:
                 return
             try:
-                stt_prompt = self._build_stt_prompt(history, role_stt_prompt)
+                stt_prompt = self._build_stt_prompt(history, role_stt_prompt, active_wake_names)
                 text = await asyncio.to_thread(
                     self._transcribe_sync,
                     whisper,
@@ -1313,6 +1365,7 @@ class VoiceEngine(QObject):
                     if partial_task and not partial_task.done():
                         partial_task.cancel()
                     await cancel_ai_turn()
+                    wake_active_until = time.monotonic() + settings.wake_followup_sec
                     speech_active = False
                     self.speech_triggered.emit(False)
                     speech_frames = []
@@ -1479,11 +1532,20 @@ class VoiceEngine(QObject):
 
                         self.ai_subtitle.emit("")
                         self.state_changed.emit("thinking")
-                        stt_prompt = self._build_stt_prompt(history, role_stt_prompt)
+                        stt_prompt = self._build_stt_prompt(history, role_stt_prompt, active_wake_names)
                         final_text = await _transcribe_final(full_audio, stt_prompt, utterance_voiced)
                         if final_text:
+                            turn_input = final_text
+                            if settings.wake_word_enabled and time.monotonic() > wake_active_until:
+                                matched, remainder = self._match_wake_word(final_text, active_wake_names)
+                                if not matched:
+                                    logger.debug("Ignored speech without wake word (%s): %r", active_wake_names, final_text)
+                                    self.state_changed.emit("listening")
+                                    continue
+                                wake_active_until = time.monotonic() + settings.wake_followup_sec
+                                turn_input = remainder or final_text
                             self.user_transcript.emit(final_text, True)
-                            active_turn_task = asyncio.create_task(run_ai_turn(final_text))
+                            active_turn_task = asyncio.create_task(run_ai_turn(turn_input))
                         else:
                             self.state_changed.emit("listening")
         finally:

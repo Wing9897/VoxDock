@@ -8,6 +8,7 @@ tts_voice: ko-KR-SunHiNeural
 tts_speed: 0.92
 temperature: 0.65
 stt_prompt: 자연스러운 한국어와 광동어(廣東話), 중국어 대화.
+wake_names: Jisoo,지수,智秀
 greeting: Greet the user warmly in 1 short Korean sentence plus 1 short Cantonese sentence inviting them to speak in Korean or Cantonese anytime.
 ---
 
